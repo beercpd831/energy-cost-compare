@@ -113,7 +113,10 @@ heffingskorting are spread per day. VAT is applied over the whole bill.
 ## Entities
 
 - Selects: baseline contract (average of fixed contracts, or one), actual supplier,
-  future scenario.
+  future scenario. The actual supplier is a history: picking another supplier counts
+  from today, and earlier days keep the supplier they had (attribute `since`). Picking
+  the old supplier again the same day undoes it completely. For a what-if, look at the
+  contract sensors instead: each one prices your real usage under that contract.
 - Costs per period (today, this month, this year, since start): baseline without PV
   and battery (A), PV only (B), PV and battery (C), and the savings A−B, A−C and B−C.
   Saving sensors carry the kWh differences and the same comparison on one contract.

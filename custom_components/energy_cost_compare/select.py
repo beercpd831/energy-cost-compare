@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
@@ -34,6 +36,14 @@ class ContractSelect(LedgerEntity, SelectEntity):
     def current_option(self) -> str | None:
         value = getattr(self.coordinator, self.key)
         return value if value in self.options else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        if self.key != "actual":
+            return None
+        # When the current supplier took over; earlier days keep the earlier supplier.
+        first_day, _ = self.coordinator.actual_history[-1]
+        return {"since": None if first_day == date.min else first_day.isoformat()}
 
     async def async_select_option(self, option: str) -> None:
         # Show the choice at once; storing it and recalculating (a scenario

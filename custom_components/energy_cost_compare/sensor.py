@@ -20,7 +20,13 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .calc import Totals
-from .const import BASELINE_AVERAGE, CONF_BOILER_EFFICIENCY, CONF_HEAT, CONF_OUTDOOR_TEMP
+from .const import (
+    ACTUAL_SUPPLIER,
+    BASELINE_AVERAGE,
+    CONF_BOILER_EFFICIENCY,
+    CONF_HEAT,
+    CONF_OUTDOOR_TEMP,
+)
 from .coordinator import LedgerCoordinator, Summary
 from .cost import DayCost
 from .entity import LedgerEntity
@@ -236,9 +242,14 @@ class CostSensor(LedgerEntity, SensorEntity):
     def _contract(self, role: str) -> str:
         return self.coordinator.baseline if role == "baseline" else self.coordinator.actual
 
+    def _days(self, role: str, situation: str) -> list | None:
+        # The actual side follows the supplier history, so picking another supplier
+        # leaves the days before it alone.
+        contract = self.coordinator.baseline if role == "baseline" else ACTUAL_SUPPLIER
+        return self.coordinator.costs_for(contract, situation, self.scenario)
+
     def _cost(self, role: str, situation: str) -> float | None:
-        days = self.coordinator.costs_for(self._contract(role), situation, self.scenario)
-        return period_sum(days, self.period, self._lookback)
+        return period_sum(self._days(role, situation), self.period, self._lookback)
 
     @property
     def native_value(self) -> float | None:
@@ -283,7 +294,7 @@ class CostSensor(LedgerEntity, SensorEntity):
         imp, exp = period_energy(summary, first[1], self.period, lookback)
         attrs.update(grid_import_kwh=round(imp, 2), grid_export_kwh=round(exp, 2))
         if second is None:
-            days = self.coordinator.costs_for(self._contract(first[0]), first[1], self.scenario)
+            days = self._days(*first)
             attrs.update(period_settled(days, self.period, lookback))
             attrs["bill"] = period_parts(days, self.period, lookback)
         if second is not None:
@@ -296,9 +307,8 @@ class CostSensor(LedgerEntity, SensorEntity):
             )
             # The same comparison with both sides on the actual supplier, so the effect
             # of the installation can be seen without the effect of the contract.
-            actual = self.coordinator.actual
-            same_a = period_sum(self.coordinator.costs_for(actual, first[1], self.scenario), self.period, lookback)
-            same_b = period_sum(self.coordinator.costs_for(actual, second[1], self.scenario), self.period, lookback)
+            same_a = period_sum(self._days("actual", first[1]), self.period, lookback)
+            same_b = period_sum(self._days("actual", second[1]), self.period, lookback)
             if same_a is not None and same_b is not None:
                 attrs["saving_same_contract"] = round(same_a - same_b, 2)
         return attrs
@@ -385,8 +395,7 @@ class HeatSensor(LedgerEntity, SensorEntity):
         return actual if summary.heat.get(actual) else BASELINE_AVERAGE
 
     def _days(self):
-        contract = self._contract()
-        return self.coordinator.summary.heat.get(contract) if contract else None
+        return self.coordinator.actual_heat()
 
     @property
     def native_value(self) -> float | None:

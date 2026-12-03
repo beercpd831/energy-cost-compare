@@ -208,3 +208,30 @@ async def test_ledger_from_hourly_statistics(
         blocking=True,
     )
     assert coordinator.lookback is None
+
+    # Picking another supplier changes only the days from today; past days keep theirs.
+    saving_id = "sensor.energy_cost_compare_saving_pv_and_battery_since_start"
+    before = coordinator.costs_for("actual_supplier", "C")
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": "select.energy_cost_compare_actual_supplier", "option": "vattenfall_vast_1jaar"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    after = coordinator.costs_for("actual_supplier", "C")
+    today = dt_util.now().date()
+    assert [d.total for d in after if d.day < today] == [d.total for d in before if d.day < today]
+    vattenfall_today = [d for d in coordinator.costs_for("vattenfall_vast_1jaar", "C") if d.day == today]
+    assert [d.total for d in after if d.day == today] == [d.total for d in vattenfall_today]
+    supplier = hass.states.get("select.energy_cost_compare_actual_supplier")
+    assert supplier.attributes["since"] == today.isoformat()
+    # Picking the old supplier again the same day restores everything.
+    await hass.services.async_call(
+        "select", "select_option",
+        {"entity_id": "select.energy_cost_compare_actual_supplier", "option": "zonneplan_dynamisch"},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert [d.total for d in coordinator.costs_for("actual_supplier", "C")] == [d.total for d in before]
+    assert hass.states.get("select.energy_cost_compare_actual_supplier").attributes["since"] is None
+    assert hass.states.get(saving_id).state not in ("unknown", "unavailable")

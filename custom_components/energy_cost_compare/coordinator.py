@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -22,6 +23,7 @@ from homeassistant.util import dt as dt_util
 
 from .calc import INTERVAL, INTERVAL_S, Totals, floor_interval, summarise
 from .const import (
+    ACTUAL_SUPPLIER,
     BASELINE_AVERAGE,
     CONF_BOILER_EFFICIENCY,
     CONF_HEAT,
@@ -104,6 +106,9 @@ class LedgerCoordinator:
         self.tariff_error: str | None = None
         self.baseline: str = BASELINE_AVERAGE
         self.actual: str = DEFAULT_ACTUAL
+        # Supplier per period: (first day, contract id), oldest first. Picking another
+        # supplier only changes the days from today, so past days keep their supplier.
+        self.actual_history: list[tuple[date, str]] = [(date.min, DEFAULT_ACTUAL)]
         self.scenario: str = DEFAULT_SCENARIO
         # Day picked to look back at; None follows today.
         self.lookback: date | None = None
@@ -156,6 +161,7 @@ class LedgerCoordinator:
     def _load_settings(self) -> None:
         self.baseline = self.ledger.get_meta("baseline") or BASELINE_AVERAGE
         self.actual = self.ledger.get_meta("actual") or DEFAULT_ACTUAL
+        self.actual_history = _parse_history(self.ledger.get_meta("actual_history"), self.actual)
         self.scenario = self.ledger.get_meta("scenario") or DEFAULT_SCENARIO
         lookback = self.ledger.get_meta("lookback")
         self.lookback = date.fromisoformat(lookback) if lookback else None
@@ -163,6 +169,10 @@ class LedgerCoordinator:
     async def async_select(self, key: str, value: str) -> None:
         setattr(self, key, value)
         await self.hass.async_add_executor_job(self.ledger.set_meta, key, value)
+        if key == "actual":
+            self.actual_history = _switch(self.actual_history, dt_util.now().date(), value)
+            stored = json.dumps([[d.isoformat(), c] for d, c in self.actual_history])
+            await self.hass.async_add_executor_job(self.ledger.set_meta, "actual_history", stored)
         if key == "scenario":
             async with self._lock:
                 self.summary = await self.hass.async_add_executor_job(self._summarise)
@@ -448,6 +458,24 @@ class LedgerCoordinator:
         average = {s: _average([by_s[s] for by_s in fixed]) for s in SITUATIONS}
         return costs, average
 
+    def actual_heat(self) -> tuple[list[DayCost], list[DayCost]] | None:
+        """Gas boiler and heat pump days under each day's supplier.
+
+        A supplier without gas prices (a dynamic one before the market prices are
+        known) uses the average of the fixed contracts.
+        """
+        if self.summary is None:
+            return None
+        heat = self.summary.heat
+        fallback = heat.get(BASELINE_AVERAGE)
+        contracts = {c for _, c in self.actual_history}
+        per_contract = {c: heat.get(c) or fallback for c in contracts}
+        if not any(per_contract.values()):
+            return None
+        gas = splice(self.actual_history, {c: v[0] if v else None for c, v in per_contract.items()})
+        hp = splice(self.actual_history, {c: v[1] if v else None for c, v in per_contract.items()})
+        return (gas or [], hp or [])
+
     def costs_for(
         self, contract: str, situation: str, scenario: bool = False
     ) -> list[DayCost] | None:
@@ -458,8 +486,58 @@ class LedgerCoordinator:
         average = self.summary.scenario_average_fixed if scenario else self.summary.average_fixed
         if contract == BASELINE_AVERAGE:
             return average.get(situation)
+        if contract == ACTUAL_SUPPLIER:
+            contracts = {c for _, c in self.actual_history}
+            return splice(
+                self.actual_history,
+                {c: self.costs_for(c, situation, scenario) for c in contracts},
+            )
         by_situation = costs.get(contract)
         return by_situation.get(situation) if by_situation else None
+
+
+def _parse_history(stored: str | None, actual: str) -> list[tuple[date, str]]:
+    """The stored supplier history; before it existed, the supplier counted from the start."""
+    try:
+        history = [(date.fromisoformat(d), c) for d, c in json.loads(stored or "[]")]
+    except (TypeError, ValueError):
+        history = []
+    return history or [(date.min, actual)]
+
+
+def _switch(history: list[tuple[date, str]], today: date, contract: str) -> list[tuple[date, str]]:
+    """Supplier history after picking a supplier today.
+
+    A pick replaces any pick made earlier today, so a slip that is undone the same day
+    leaves no trace.
+    """
+    kept = [h for h in history if h[0] < today] or [(date.min, contract)]
+    if kept[-1][1] != contract:
+        kept.append((today, contract))
+    return kept
+
+
+def supplier_on(history: list[tuple[date, str]], day: date) -> str:
+    """The supplier of a day."""
+    current = history[0][1]
+    for first_day, contract in history:
+        if first_day <= day:
+            current = contract
+    return current
+
+
+def splice(history: list[tuple[date, str]], series: dict[str, list[DayCost] | None]) -> list[DayCost] | None:
+    """Each day taken from the contract of that day's supplier."""
+    by_contract = {c: {d.day: d for d in days} for c, days in series.items() if days is not None}
+    if not by_contract:
+        return None
+    days = sorted(set().union(*by_contract.values()))
+    out = []
+    for day in days:
+        found = by_contract.get(supplier_on(history, day), {}).get(day)
+        if found is not None:
+            out.append(found)
+    return out
 
 
 def _gas_prices_by_day(response) -> dict[date, float]:

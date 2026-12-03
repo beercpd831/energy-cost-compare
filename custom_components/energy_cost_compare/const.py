@@ -50,6 +50,8 @@ SIGNAL_LEDGER_UPDATED = f"{DOMAIN}_ledger_updated"
 
 TARIFF_DIR = "tariffs"
 BASELINE_AVERAGE = "average_fixed"
+# Contract id for "the supplier of each day", as kept in the supplier history.
+ACTUAL_SUPPLIER = "actual_supplier"
 DEFAULT_ACTUAL = "zonneplan_dynamisch"
 # Ask for a price check when a contract's prices are older than this.
 STALE_PRICES_DAYS = 60

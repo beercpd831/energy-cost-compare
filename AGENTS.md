@@ -54,6 +54,12 @@ is stored" in the README.
   Fixed contracts net standard-rate import first, then `supply_slots` import. Dynamic
   contracts settle every quarter at market price; netting only returns the energy tax.
   The year starts at the integration's start date (no data from earlier in the year).
+- The actual supplier is kept as a history in ledger meta `actual_history`
+  (`[[first_day, contract_id], ...]`). Sensors on the actual side ask
+  `costs_for(ACTUAL_SUPPLIER, ...)`, which takes each day from that day's supplier, so a
+  switch never rewrites past days (that used to put the whole difference as one huge bar
+  in daily statistics charts). Each contract keeps its own year-to-date netting; a switch
+  does not restart netting. A pick replaces an earlier pick on the same day.
 - `DayCost.settled` is the "supplier app" view (every kWh at its quarter's price incl.
   energy tax and VAT, fed-in kWh credited with the tax while netting applies). It ignores
   the yearly netting balance and fixed costs, so it differs from the bill by design.

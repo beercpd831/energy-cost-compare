@@ -331,3 +331,24 @@ def test_heat_year_estimate():
     assert est["saving"] == pytest.approx(year_heat * 0.2 + 365 - year_heat / 4 * 0.3)
     # Today is not over and is left out.
     assert estimate_year(gas_days, hp_days, temps, first + timedelta(days=9))["days_used"] == 9
+
+
+def test_supplier_history():
+    from custom_components.energy_cost_compare.coordinator import _switch, splice, supplier_on
+    from custom_components.energy_cost_compare.cost import DayCost
+
+    d1, d2, d3 = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1)
+    history = [(date.min, "a")]
+    # A slip undone the same day leaves no trace.
+    assert _switch(_switch(history, d2, "b"), d2, "a") == history
+    # A real switch only changes the days from the switch.
+    history = _switch(history, d2, "b")
+    assert history == [(date.min, "a"), (d2, "b")]
+    assert supplier_on(history, d1) == "a" and supplier_on(history, d3) == "b"
+    series = {
+        c: [DayCost(d, cost, {}, 0, {}) for d in (d1, d2, d3)] for c, cost in (("a", 1.0), ("b", 2.0))
+    }
+    assert [d.total for d in splice(history, series)] == [1.0, 2.0, 2.0]
+    # Switching again on a later day keeps both earlier periods.
+    history = _switch(history, d3, "a")
+    assert [d.total for d in splice(history, series)] == [1.0, 2.0, 1.0]
